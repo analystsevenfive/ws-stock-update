@@ -1,0 +1,12 @@
+/*
+!/.gitignore
+!/README.md
+!/requirements.txt
+!/config.example.ini
+!/reader.py
+!/winspeed.py
+!/watcher.py
+!/tests/
+/tests/*
+!/tests/test_*.py
+!/tests/demo BK.csv
