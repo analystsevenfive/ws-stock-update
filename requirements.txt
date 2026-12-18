@@ -1,3 +1,4 @@
 openpyxl
 pywinauto
 watchdog
+Pillow

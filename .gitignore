@@ -10,3 +10,5 @@
 /tests/*
 !/tests/test_*.py
 !/tests/demo BK.csv
+!/desktop.py
+!/build_setup.py

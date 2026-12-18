@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 
 EFFECTS = {"เพิ่ม", "ลด"}
 
