@@ -121,13 +121,34 @@ def process_one(path: Path, settings: dict, runner: Runner = default_runner) -> 
         logging.error("ข้อมูลไม่ถูกต้อง %s: %s", path.name, " | ".join(doc.errors))
         return move_file(path, settings["error"])
 
-    result = runner(doc, settings["allow_save"], settings["log"] / "shots")
+    marker = settings["log"] / "save-pending.txt"
+    live = settings["allow_save"]
+    if marker.exists():
+        logging.error("มีรายการรอตรวจสอบ ดู %s", marker)
+        return None
+    if live:
+        # Reserve before invoking WINSpeed so a crash cannot trigger an automatic retry.
+        try:
+            with marker.open("x", encoding="utf-8") as f:
+                f.write(f"{path.name}  {doc.branch}  {doc.net_qty}  {doc.net_amount}\n")
+        except FileExistsError:
+            return None
+    result = runner(doc, live, settings["log"] / "shots")
+    if getattr(result, "pending", False):
+        with marker.open("a", encoding="utf-8") as f:
+            f.write(f"{result.doc_no}  {result.message}  {result.screenshot}\n")
+        logging.warning("%s %s %s", path.name, result.doc_no, result.message)
+        return move_file(path, settings["review"])
+    if live and not result.saved:
+        marker.unlink()
     if not result.ok:
         logging.error("WINSpeed ล้มเหลว %s: %s", path.name, result.message)
         return move_file(path, settings["error"])
 
     destination = settings["done"] if result.saved else settings["review"]
     moved = move_file(path, destination)
+    if live and result.saved:
+        marker.unlink()
     logging.info(
         "%s %s เลขเอกสาร=%s: %s",
         "บันทึกสำเร็จ" if result.saved else "ทดลองผ่าน รอตรวจสอบ",
@@ -173,6 +194,20 @@ def main(argv: list[str] | None = None) -> int:
     for key in ("inbox", "done", "review", "error", "log"):
         settings[key].mkdir(parents=True, exist_ok=True)
     configure_logging(settings["log"])
+    marker = settings["log"] / "save-pending.txt"
+    if marker.exists():
+        logging.error("ต้องตรวจผลบันทึกก่อน ดู %s", marker)
+        return 2
+    if settings["allow_save"]:
+        files = [p for p in settings["inbox"].iterdir() if is_input_file(p)]
+        if not args.once or len(files) != 1:
+            parser.error("เมื่อเปิด Save ต้องใช้ --once และมีไฟล์เดียวใน inbox")
+        path = files[0]
+        if not wait_until_stable(path, settings["settle_seconds"]):
+            logging.error("ไฟล์ยังไม่พร้อม %s", path)
+            return 1
+        moved = process_one(path, settings)
+        return 2 if marker.exists() else (0 if moved and moved.parent == settings["done"] else 1)
     worker = InboxWorker(settings)
     if args.once:
         worker.scan()

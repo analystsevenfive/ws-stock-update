@@ -48,6 +48,25 @@ class WatcherTest(unittest.TestCase):
         self.assertFalse(source.exists())
         self.assertEqual(calls[0][0:2], ("BK", False))
 
+    def test_pending_save_blocks_next_file(self):
+        self.settings["allow_save"] = True
+        result = SimpleNamespace(pending=True, doc_no="123", message="pending", screenshot="")
+        moved = watcher.process_one(self.copy_sample(), self.settings, lambda *a: result)
+        self.assertEqual(moved.parent, self.settings["review"])
+        marker = self.settings["log"] / "save-pending.txt"
+        self.assertIn("123", marker.read_text("utf8"))
+        other = self.copy_sample()
+        self.assertIsNone(watcher.process_one(other, self.settings, self.fail))
+        self.assertTrue(other.exists())
+
+    def test_crash_leaves_reservation(self):
+        self.settings["allow_save"] = True
+        def crash(*args):
+            raise TimeoutError()
+        with self.assertRaises(TimeoutError):
+            watcher.process_one(self.copy_sample(), self.settings, crash)
+        self.assertTrue((self.settings["log"] / "save-pending.txt").exists())
+
     def test_saved_success_moves_to_done(self):
         source = self.copy_sample()
         self.settings["allow_save"] = True

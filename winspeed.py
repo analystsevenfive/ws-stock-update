@@ -1,7 +1,7 @@
 ﻿"""กรอกเอกสาร "ปรับปรุงเพิ่มลดสินค้า" ใน WINSpeed ด้วย UI automation — ขั้นที่ 4-9 ใน plan.md
 
 ใช้งาน:  python winspeed.py <ไฟล์>            → โหมดทดลอง: กรอกครบ ตรวจยอด แล้วปิดแบบ "ไม่บันทึก"
-         (การ Save จริงยังปิดไว้: ต้องตั้ง allow_save = true ใน config.ini และยังไม่ได้ทดสอบ)
+         (ทดลอง Save ผ่าน watcher เท่านั้น ต้องตรวจผลใน WINSpeed)
 
 ข้อสำคัญ (ดูรายละเอียดใน plan.md ข้อ 2b):
 - ส่วนหัวและตารางเป็น DataWindow ของ PowerBuilder → คลิกตามพิกัดเทียบกับหน้าต่างฟอร์ม แล้วอ่านค่าจากช่องที่ focus
@@ -105,6 +105,7 @@ class Result:
     message: str = ""
     saved: bool = False
     screenshot: str = ""
+    pending: bool = False
 
 
 def _pids() -> list[int]:
@@ -319,10 +320,32 @@ class WinSpeed:
         if not f:
             raise WinSpeedError("เปิดหน้าจอปรับปรุงเพิ่มลดสินค้าไม่ขึ้น")
         r = f.rectangle()
-        if (r.width(), r.height()) != FORM_SIZE:
+        if (r.width(), r.height()) not in (FORM_SIZE, (975, 567)):
             raise WinSpeedError(f"ขนาดหน้าจอฟอร์ม {r.width()}x{r.height()} ไม่ตรงกับที่วัดไว้ {FORM_SIZE}")
         self._last_grid_row = 0
         time.sleep(1)
+
+    def save_button(self, handle, branch):
+        form = self.form()
+        if form.handle != handle or f"<{branch}" not in self.current_title():
+            raise WinSpeedError("ฟอร์มหรือสาขาเปลี่ยนก่อนบันทึก")
+        if not form.is_enabled() or any(w.class_name() == "#32770" for w in self._windows()):
+            raise WinSpeedError("ฟอร์มไม่พร้อมหรือมีกล่องข้อความค้าง")
+        buttons = [b for b in form.descendants(class_name="Button")
+                   if b.window_text() == "Save" and b.control_id() == 1002
+                   and b.is_visible()]
+        if len(buttons) != 1:
+            raise WinSpeedError("ไม่พบปุ่ม Save ที่พร้อมใช้งานเพียงปุ่มเดียว")
+        # PowerBuilder renders Save as a disabled caption inside a clickable toolbar item.
+        item = buttons[0].parent()
+        r, fr = item.rectangle(), form.rectangle()
+        if (item.class_name() != "FNUDO380" or not item.is_enabled() or not item.is_visible()
+                or not (fr.left <= r.left < r.right <= fr.right and fr.top <= r.top < r.bottom <= fr.bottom)):
+            raise WinSpeedError("ปุ่ม Save อยู่นอกฟอร์มหรือไม่พร้อมใช้งาน")
+        form.set_focus()
+        if ctypes.windll.user32.GetForegroundWindow() != form.handle:
+            raise WinSpeedError("ฟอร์มปรับสต็อกไม่ได้อยู่ด้านหน้า")
+        return item
 
     def close_form_no_save(self):
         f = self.window(FORM_TITLE)
@@ -390,7 +413,9 @@ class WinSpeed:
         if n > GRID_VISIBLE_ROWS:
             bottom_y = GRID_ROW1_Y + GRID_ROW_H * (GRID_VISIBLE_ROWS - 1)
             self.click_in(f, (X_PRODUCT, bottom_y))
-            self.keys("{DOWN}", pause=0.3)
+            # Tab may already have exposed the next blank row.
+            if self.focused()[1].strip():
+                self.click_in(f, (952, bottom_y + 1))
         return GRID_ROW1_Y + GRID_ROW_H * (self._visible_row(n) - 1)
 
     def fill_line(self, n: int, line: reader.StockLine):
@@ -497,7 +522,7 @@ class WinSpeed:
 
 def process(doc: reader.StockDocument, allow_save: bool = False,
             shots_dir: Path | None = None) -> Result:
-    """กรอกเอกสาร 1 ใบ คืน Result — ถ้ามีปัญหาจะปิดฟอร์มแบบไม่บันทึกเสมอ"""
+    """กรอกเอกสาร 1 ใบ คืน Result — หลังเริ่ม Save ให้ผู้ใช้ตรวจผลเอง"""
     cfg = reader.load_config()
     branches = dict(cfg["branches"])
     ws = WinSpeed(shots_dir, exe=cfg.get("winspeed", "exe", fallback=None))
@@ -505,6 +530,7 @@ def process(doc: reader.StockDocument, allow_save: bool = False,
     try:
         ws.select_branch(doc.branch, branches[doc.branch], list(branches))
         ws.open_form()
+        handle = ws.form().handle
         doc_no = ws.fill_header(doc.remark, doc.recorder)
         for i, line in enumerate(doc.lines, 1):
             ws.fill_line(i, line)
@@ -515,7 +541,25 @@ def process(doc: reader.StockDocument, allow_save: bool = False,
         if not allow_save:
             ws.close_form_no_save()
             return Result(True, doc_no, "โหมดทดลอง: กรอกและตรวจครบ ปิดแบบไม่บันทึก", False, shot)
-        raise WinSpeedError("ยังไม่ได้เขียน/ทดสอบขั้น Save")  # TODO: ทำหลังผู้ใช้อนุมัติทดลอง Save
+        button = ws.save_button(handle, branches[doc.branch])
+        # A click can reach WINSpeed even if the automation call times out.
+        try:
+            button.click_input()
+            time.sleep(2)
+            box = ws.window("สินค้าติดลบ")
+            if box and box.class_name() == "#32770":
+                msg = next((c.window_text() for c in box.children()
+                            if "ยกเลิกการบันทึก" in c.window_text()), "")
+                if msg:
+                    shot = ws.screenshot("save_rejected")
+                    next(c for c in box.children() if c.window_text() == "OK").click()
+                    ws.close_form_no_save()
+                    return Result(False, doc_no, msg, False, shot)
+            shot = ws.screenshot("save_pending")
+            message = "ส่งคำสั่ง Save แล้ว"
+        except Exception as exc:
+            message = f"ผล Save ไม่แน่นอน ({exc})"
+        return Result(False, doc_no, message + " ตรวจเอกสารใน WINSpeed ก่อนทำต่อ", False, shot, True)
     except Exception as e:
         shot = ""
         try:
